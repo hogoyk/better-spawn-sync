@@ -9,14 +9,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: song-sync-gd-2.2081, path: . }
-          - { name: song-sync-gd-2.2091, path: gd-2.2091 }
+          - { name: song-sync-gd-2.2081, path: ., sdk: 5.11.2 }
+          - { name: song-sync-gd-2.2091, path: gd-2.2091, sdk: 6.1.0 }
     steps:
       - uses: actions/checkout@v7
       - id: build
         uses: geode-sdk/build-geode-mod@main
         with:
           path: ${{ matrix.path }}
+          sdk: ${{ matrix.sdk }}   # the action would read the version from the main folder
           target: Win64
       - uses: actions/upload-artifact@v7
         with:
