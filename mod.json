@@ -5,8 +5,36 @@
 	},
 	"id": "psycho-visual.song-sync",
 	"name": "Song Sync",
-	"version": "v0.3.0",
-	"developer": "psycho-visual",
+	"version": "v0.4.0-beta.1",
 	"description": "Starts the song at the same moment every attempt",
-	"tags": ["utility", "offline", "music"]
+	"tags": [
+		"utility",
+		"offline",
+		"music"
+	],
+	"developers": [
+		"psycho-visual",
+		"navinor",
+		"hogoyk"
+	],
+	"settings": {
+		"exact": {
+			"name": "Exact start pos",
+			"description": "Makes the song jump to exactly the right spot at start positions. Takes effect when a song is loaded.",
+			"type": "bool",
+			"default": true
+		},
+		"pauses": {
+			"name": "Sync after pausing",
+			"description": "Puts the song back in place when you unpause in the middle of an attempt. Takes effect on the next respawn.",
+			"type": "bool",
+			"default": true
+		},
+		"triggers": {
+			"name": "Sync song triggers",
+			"description": "Also starts songs from song triggers on time. Turn it off if a song trigger misbehaves. Takes effect on the next respawn.",
+			"type": "bool",
+			"default": true
+		}
+	}
 }

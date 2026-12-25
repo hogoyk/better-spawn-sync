@@ -6,20 +6,25 @@ In vanilla, the song starts playing at the next available FMOD chunk after you r
 
 the following is written by opus 5.6 vvv
 
-## Install
+## This version
 
-Windows only. You need [Geode](https://geode-sdk.org). The mod shows up in the game as **Song Sync**.
+A personal build, based on [better-spawn-sync](https://github.com/psycho-visual/better-spawn-sync) by psycho-visual and its open pull requests #1 (song triggers) and #2 (pausing) by navinor. The original has no license, so ask psycho-visual before sharing builds of it.
 
-1. Download the file for your version of the game:
-   - [Geometry Dash 2.2091](downloads/gd-2.2091/psycho-visual.song-sync.geode)
-   - [Geometry Dash 2.2081](downloads/gd-2.2081/psycho-visual.song-sync.geode)
-2. Close the game and put the file in the `geode\mods` folder inside your Geometry Dash folder.
-3. Open the game. There's nothing to set up.
+Added on top:
+- OGG songs work after pausing and with song triggers (a jump in an OGG takes about 100 ms, more than the pull requests allowed)
+- exact song position at start positions
+- a switch for each part in the mod's settings
+- less work per frame
+
+It has the same mod ID as the original and replaces it. Remove Song Hold if you have it: this does its job.
+Tested in a simulated game with the real FMOD library (2.00.22 for Linux), not yet in Geometry Dash.
+
+To build: push to GitHub, open the finished run under Actions, download the file for your game version, unzip it and put the .geode file in `geode\mods`.
 
 ## Good to know
 
 - It only changes song timing (on respawn, song triggers, and unpause). Physics and inputs stay the same.
-- **Song triggers:** both `Prep` + `Load Prep` and non-prepped song triggers are scheduled on FMOD's DSP clock. If a non-prepped trigger's audio file takes longer than ~18 ms to open from disk, the mod skips further into the track to stay on beat (if loading stalls past 2 s, the trigger falls back to vanilla start).
+- **Song triggers:** both `Prep` + `Load Prep` and non-prepped song triggers are scheduled on FMOD's DSP clock. If a non-prepped trigger's song takes longer to open, the mod skips further into the track to stay on beat (if loading stalls past 2 s, the trigger falls back to vanilla start).
 - **Pausing mid-attempt:** unpausing re-seeks and schedules active music channels on FMOD's DSP clock using the same ~34 ms lookahead as respawning.
 - The sync takes about 25 seconds to settle after you open the game.
 - It doesn't remove delay from Bluetooth headphones or speakers.

@@ -1,0 +1,24 @@
+name: Build
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: song-sync-gd-2.2081, path: . }
+          - { name: song-sync-gd-2.2091, path: gd-2.2091 }
+    steps:
+      - uses: actions/checkout@v7
+      - id: build
+        uses: geode-sdk/build-geode-mod@main
+        with:
+          path: ${{ matrix.path }}
+          target: Win64
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ steps.build.outputs.build-output }}

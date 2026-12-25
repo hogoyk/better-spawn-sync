@@ -18,6 +18,7 @@
 #include <Geode/modify/FMODAudioEngine.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
+#include <Geode/modify/System.hpp>
 
 #include <algorithm>
 #include <array>
@@ -68,6 +69,7 @@ constexpr double kLead = 0.034;        // the song starts this long after the le
 constexpr double kMinLead = 0.004;     // but never sooner than this from now
 constexpr double kSeekLead = 0.016;
 constexpr double kTriggerExpire = 2.0;
+constexpr double kTrackEvery = 0.05;   // seconds between checks of a song whose position is already known
 constexpr double kStall = 0.015;       // a clock this far outside its usual range means the audio stalled
 constexpr double kMeasureFor = 0.30;   // seconds of an attempt used for the measurement
 constexpr double kMeasureMin = 0.12;   // shortest attempt that still gives a usable one
@@ -200,6 +202,10 @@ struct Attempt {
 
 AudioClock s_clock;
 Attempt s_attempt;
+bool s_syncTriggers = true;     // settings, read once per respawn
+bool s_syncPauses = true;
+double s_nextTrack = 0;
+bool s_tracksSettled = false;
 double s_frameStart = 0;
 double s_realDelta = 0;         // unscaled dt passed to CCScheduler::update
 double s_delta = 0;             // scaled dt passed to GJBaseGameLayer::update
@@ -261,6 +267,7 @@ struct PendingTrigger {
     double due = 0;
     double plannedStart = 0;
     double pausedOffset = 0;
+    double seekedAt = 0;     // when the last seek was issued, 0 once its duration has been noted
     int skipSongMs = 0;
     float pitch = 1.f;
     bool fromReset = false;
@@ -486,6 +493,25 @@ void clearPauseState() {
     s_pausedFixed = false;
 }
 
+// How long a seek took lately, for MP3s and for OGGs. An MP3 needs 1 to 30 ms and an OGG around 100, so a song that
+// starts without preparation needs a different head start for each.
+double s_seekTime[2] = {0, 0};
+
+bool isOggFile(GDString const& path) {
+    return std::string(path.c_str()).ends_with(".ogg");
+}
+
+double seekLead(bool ogg) {
+    return std::clamp(s_seekTime[ogg] * 1.2 + 0.010, kLead, 0.5);
+}
+
+void noteSeekTime(PendingTrigger& p, bool ogg, double t) {
+    if (p.seekedAt <= 0) return;
+    double const took = std::clamp(t - p.seekedAt, 0.0, 0.5);
+    p.seekedAt = 0;
+    s_seekTime[ogg] = std::max(took, s_seekTime[ogg] * 0.8);   // a slow one counts at once, a fast one gradually
+}
+
 double syncBias() {
     return s_clock.block / s_clock.rate / 2 - 1.0 / 240;
 }
@@ -698,6 +724,9 @@ struct ResetScope {
             s_resetResumed = false;
             s_resetLevelZero = 0;
             s_seekWait = 0;
+            s_syncTriggers = Mod::get()->getSettingValue<bool>("triggers");
+            s_syncPauses = Mod::get()->getSettingValue<bool>("pauses");
+            s_tracksSettled = false;
             s_clock.refreshFormat();
             if (s_frameIndex >= s_frameLengths.size()) {
                 std::vector<double> lengths(s_frameLengths.begin(), s_frameLengths.end());
@@ -729,9 +758,19 @@ class $modify(CCScheduler) {
     }
 };
 
+// From a start position the game jumps into the middle of the song. Without this flag FMOD only estimates where that is
+// in many MP3s. It costs about a millisecond when a song is opened, and nothing changes if the game already asks for it.
+class $modify(FMOD::System) {
+    FMOD_RESULT createStream(char const* name, FMOD_MODE mode, FMOD_CREATESOUNDEXINFO* info, FMOD::Sound** sound) {
+        if (Mod::get()->getSettingValue<bool>("exact")) mode |= FMOD_ACCURATETIME;
+        return FMOD::System::createStream(name, mode, info, sound);
+    }
+};
+
 class $modify(FMODAudioEngine) {
     void setMusicTimeMS(unsigned int time, bool dontWait, int musicID) {
         if (s_insideReset == 0) return FMODAudioEngine::setMusicTimeMS(time, dontWait, musicID);
+        if (musicID < 0 && !s_syncTriggers) return FMODAudioEngine::setMusicTimeMS(time, dontWait, musicID);
         if (musicID < 0) {
             // Practice checkpoints restore queued Prep songs via negative musicIDs; keep s_musicID
             // on the main channel and record a pending entry so Load Prep offsets the shift.
@@ -825,7 +864,8 @@ class $modify(FMODAudioEngine) {
                     double const due = p.fromReset ? s_resetLevelZero : p.due;
                     if (due <= 0) continue;
                     p.due = due;
-                    double const planned = (due + kLead >= t + kSeekLead) ? (due + kLead) : (t + kLead);
+                    double const lead = seekLead(isOggFile(q.m_filePath));
+                    double const planned = lead <= kLead && due + kLead >= t + kSeekLead ? due + kLead : t + lead;
                     skipMs = computeSkipMs(planned - due, effPitch);
                     p.plannedStart = exactStartForSkip(due, skipMs, effPitch);
                 }
@@ -833,8 +873,11 @@ class $modify(FMODAudioEngine) {
                 q.m_start += skipMs;
                 p.skipSongMs = skipMs;
                 p.seeked = true;
+                p.seekedAt = t;
             }
             else if (q.m_queuedStatus == 1 && q.m_noPrepare) {
+                bool const ogg = isOggFile(q.m_filePath);
+                noteSeekTime(p, ogg, t);
                 // Park ready reset-time triggers in m_queuedMusicForChannels2 until resumeAudio runs.
                 if (p.fixed && p.fromReset && !s_resetResumed) {
                     q.m_noPrepare = false;
@@ -844,7 +887,7 @@ class $modify(FMODAudioEngine) {
                     double const due = p.fromReset ? s_resetLevelZero : p.due;
                     if (due > 0) {
                         double const effPitch = effectivePitch(p.pitch, this);
-                        double const newPlanned = t + kLead;
+                        double const newPlanned = t + seekLead(ogg);
                         int const newSkipMs = computeSkipMs(newPlanned - due, effPitch);
                         if (auto ch = getActiveMusicChannel(id)) {
                             auto mit = m_fmodMusic.find(id);
@@ -1079,7 +1122,7 @@ class $modify(GJBaseGameLayer) {
             pauseMap(s_pending);
             pauseMap(s_pendingReady);
 
-            if (s_fixNext || kMeasure) {
+            if (s_syncPauses && (s_fixNext || kMeasure)) {
                 double const tNow = now();
                 auto origin = s_clock.origin();
                 auto musicGroup = engine->m_backgroundMusicChannel;
@@ -1138,6 +1181,10 @@ class $modify(GJBaseGameLayer) {
                     else if (auto it = s_tracks.find(item.id); it != s_tracks.end() && it->second.valid &&
                              it->second.channel == item.ch && std::abs(it->second.songRate - item.songRate) <= 1e-3) {
                         masterAtPcmZero = it->second.masterAtPcmZero;
+                        // The track is only checked every kTrackEvery, so a seek or a loop just before the pause may
+                        // not be in it yet. The position can only lag the clock by about a block: further off is wrong.
+                        double const seen = effectiveMaster - static_cast<double>(item.pcm) * (s_clock.rate / item.songRate);
+                        if (std::abs(seen - masterAtPcmZero) > 6.0 * s_clock.block) masterAtPcmZero = seen;
                     }
                     else {
                         masterAtPcmZero = effectiveMaster - static_cast<double>(item.pcm) * (s_clock.rate / item.songRate);
@@ -1189,6 +1236,12 @@ class $modify(GJBaseGameLayer) {
         }
 
         GJBaseGameLayer::pauseAudio();
+
+        // Jump to where the song has to continue right away, now that it's silent. In an OGG that takes around
+        // 100 ms, far more than the unpause countdown leaves. If it fails, resume() tries again.
+        if (s_pausedStateValid && s_pausedFixed) {
+            for (auto& sc : s_pausedChannels) (void)issuePauseSeek(sc, kLead);
+        }
     }
 
     void resumeAudio() {
@@ -1412,7 +1465,10 @@ class $modify(GJBaseGameLayer) {
 
         if (isPlayLayer && !m_playerDied && stepped) {
             s_lastUpdateTime = s_frameStart;
-            if (auto engine = FMODAudioEngine::sharedEngine(); engine && engine->m_system) {
+            // Songs that are already placed need no look on every frame: that is a handful of FMOD calls each time.
+            bool const look = s_syncPauses && (!s_tracksSettled || s_frameStart >= s_nextTrack);
+            if (auto engine = FMODAudioEngine::sharedEngine(); look && engine && engine->m_system) {
+                s_nextTrack = s_frameStart + kTrackEvery;
                 auto musicGroup = engine->m_backgroundMusicChannel;
                 double const grpPitch = groupPitch(engine);
                 std::vector<std::pair<int, FMOD::Channel*>> unsettled;
@@ -1477,6 +1533,7 @@ class $modify(GJBaseGameLayer) {
                     }
                 }
 
+                s_tracksSettled = unsettled.empty();
                 if (!unsettled.empty()) {
                     DspLock lock(engine->m_system);
                     unsigned long long masterClock = 0;
@@ -1606,7 +1663,7 @@ class $modify(GJBaseGameLayer) {
 
     void activateSongTrigger(SongTriggerGameObject* object) {
         auto layer = PlayLayer::get();
-        if (!object || !layer || static_cast<GJBaseGameLayer*>(layer) != this) {
+        if (!s_syncTriggers || !object || !layer || static_cast<GJBaseGameLayer*>(layer) != this) {
             return GJBaseGameLayer::activateSongTrigger(object);
         }
 
@@ -1685,7 +1742,7 @@ class $modify(PlayLayer) {
     void resume() {
         PlayLayer::resume();
         if (!s_pausedStateValid || s_seeked) return;
-        if (m_resumeTimer <= 0 || m_playerDied) {
+        if (m_playerDied) {
             clearPauseState();
             return;
         }
@@ -1701,7 +1758,7 @@ class $modify(PlayLayer) {
                 sc.channel = nullptr;
             }
         }
-        waitPausedSeeksReady(s_pausedChannels, 0.025);
+        waitPausedSeeksReady(s_pausedChannels, 0.25);   // only after a very short pause is there anything to wait for
     }
 
     void onQuit() {
